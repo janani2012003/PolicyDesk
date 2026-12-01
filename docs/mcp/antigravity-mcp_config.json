@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "policydesk": {
+      "command": "C:/path/to/policydesk/.venv/Scripts/python.exe",
+      "args": ["-m", "app.mcp_server"],
+      "env": {
+        "PYTHONPATH": "C:/path/to/policydesk",
+        "DATABASE_PATH": "C:/path/to/policydesk/var/policydesk.db",
+        "MCP_USER_EMAIL": "asha@acme.example"
+      }
+    }
+  }
+}

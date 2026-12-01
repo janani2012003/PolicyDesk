@@ -1,0 +1,33 @@
+groups:
+  - name: policydesk
+    rules:
+      - alert: ServiceDown
+        expr: up{job="policydesk"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations: { summary: "PolicyDesk is not answering. Runbook: R1" }
+      - alert: HighErrorRate
+        expr: >
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(http_requests_total[5m])), 0.001) > 0.02
+        for: 5m
+        labels: { severity: page }
+        annotations: { summary: "More than 2% of requests fail. Runbook: R2" }
+      - alert: SlowRequests
+        expr: >
+          histogram_quantile(0.95,
+          sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 3
+        for: 10m
+        labels: { severity: ticket }
+        annotations: { summary: "p95 above 3 seconds. Runbook: R3" }
+      - alert: ManyDegradedAnswers
+        expr: >
+          sum(rate(answers_total{status="degraded"}[10m]))
+          / clamp_min(sum(rate(answers_total[10m])), 0.001) > 0.10
+        for: 10m
+        labels: { severity: page }
+        annotations: { summary: "Model failing or budget used up. Runbook: R4" }
+      - alert: TokenSpike
+        expr: sum(increase(model_tokens_total[1h])) > 500000
+        labels: { severity: ticket }
+        annotations: { summary: "Unusual token use in one hour. Runbook: R5" }

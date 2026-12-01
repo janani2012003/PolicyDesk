@@ -1,0 +1,36 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip }
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+      - run: python -m pytest
+      - run: python -m scripts.evaluate
+      - run: python -m scripts.trace_matrix
+      - run: python -m scripts.secret_scan
+      - run: python -m scripts.ui_check
+      - run: pip install pip-audit && pip-audit -r requirements.txt
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm install --no-audit --no-fund && npm run typecheck && npm run build
+        working-directory: web
+  image:
+    needs: [quality, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t policydesk:${{ github.sha }} .
