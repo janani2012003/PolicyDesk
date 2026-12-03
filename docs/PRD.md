@@ -6,15 +6,15 @@ In: cited answers from policy documents, access control by organisation and depa
 Out for version 1: single sign-on, file upload of PDF or Word, voice, chat history, mobile app, answers about individual salary or leave balance.
 
 ## Main user story
-As an employee, I ask a policy question and get a short answer with its source, so that I can act without waiting for a person.
+As an employee, I want to ask questions about company policies and receive a clear, brief answer with the relevant document reference, so I can find the information I need without contacting HR.
 
 Acceptance: Given a signed-in employee, when the answer is in a document they may read, then the reply shows the answer, the document title and the section. When it is not, the reply says so and offers a ticket.
 
 ## Functional requirements
 | ID | The system must | Priority | Proof |
 | --- | --- | --- | --- |
-| FR-01 | Let a user sign in; show one error for every failed sign-in; end sessions after 30 minutes | Must | Test |
-| FR-02 | Show a user only general documents and their department's documents (administrators: whole organisation) | Must | Test |
+| FR-01 | Allow users to sign in, show a single error message for each failed sign-in, and end sessions after 30 minutes | Must | Test |
+| FR-02 | Restrict employees to general documents and documents from their own department, while allowing administrators to access all organisational documents | Must | Test |
 | FR-03 | Answer a question with citations to document and section | Must | Test |
 | FR-04 | Say "not found" without calling the model when no document is relevant | Must | Test |
 | FR-05 | Draft a ticket and create it only after the user confirms, once only | Must | Test |
@@ -28,6 +28,7 @@ Acceptance: Given a signed-in employee, when the answer is in a document they ma
 | FR-13 | Let a user erase the text of their questions and tickets | Must | Test |
 | FR-14 | Process queued documents in the background and show their status | Should | Test |
 | FR-15 | Show administrators answers, latency, tokens, cost and health | Should | Test |
+
 
 ## Non-functional requirements
 Targets are design assumptions: 10,000 users, 20% active daily, 5 questions each.
