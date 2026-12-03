@@ -19,3 +19,6 @@ ruff check . && ruff format --check . && mypy && python -m pytest && python -m s
 
 ## Approval needed
 New dependency, database migration, change to access rules, prompt change, deployment, deleting data.
+
+## Documentation
+ Market requirements must clearly separate verified interview findings from assumptions. Never present assumptions as measured facts.
