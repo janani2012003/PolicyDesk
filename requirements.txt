@@ -3,6 +3,6 @@ uvicorn==0.54.0
 pydantic==2.13.5
 PyJWT==2.15.0
 requests==2.34.2
-python-dotenv==1.2.3
+python-dotenv==1.2.4
 scikit-learn==1.9.1
 mcp==2.3.0
