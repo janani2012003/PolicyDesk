@@ -43,3 +43,5 @@ Browser to server. Server to model provider. Document text into the prompt (untr
 | 3 | Model calls in flight near the thread limit | Async model client, more instances behind a load balancer |
 | 4 | Large uploads | Object storage and a managed queue |
 | 5 | Many teams changing code | Split a service out only along a clear domain boundary |
+
+
