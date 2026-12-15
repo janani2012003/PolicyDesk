@@ -1,44 +1,73 @@
-"""Hybrid search: keyword ranking (BM25) plus vector ranking, joined by RRF."""
+
+"""Hybrid keyword and vector retrieval."""
 
 import math
-from collections import Counter
 
 from app.domain import Chunk, Hit
 from app.embeddings import cosine
 from app.text import tokens
 
-K1, B = 1.5, 0.75  # usual BM25 settings
+K1, B = 1.5, 0.75
 RRF_K = 60
 
 
 def bm25_scores(query: list[str], documents: list[list[str]]) -> list[float]:
-    """Rare words count more; very long documents are scaled down."""
-    if not documents:
+    """Score documents using BM25 keyword relevance."""
+    total_docs = len(documents)
+
+    if not total_docs:
         return []
-    average = sum(len(d) for d in documents) / len(documents)
-    found_in = Counter(word for d in documents for word in set(d))
-    scores = []
+
+    lengths = [len(doc) for doc in documents]
+    average_length = sum(lengths) / total_docs
+
+    if average_length == 0:
+        return [0.0] * total_docs
+
+    frequencies = {}
+
     for document in documents:
-        counts = Counter(document)
+        for word in set(document):
+            frequencies[word] = frequencies.get(word, 0) + 1
+
+    scores = []
+
+    for document, length in zip(documents, lengths):
         score = 0.0
+
         for word in set(query):
-            if not counts[word]:
+            tf = document.count(word)
+
+            if not tf:
                 continue
-            rarity = math.log(
-                1 + (len(documents) - found_in[word] + 0.5) / (found_in[word] + 0.5)
+
+            df = frequencies.get(word, 0)
+            idf = math.log(
+                1 + (total_docs - df + 0.5) / (df + 0.5)
             )
-            length = 1 - B + B * len(document) / average
-            score += rarity * counts[word] * (K1 + 1) / (counts[word] + K1 * length)
+
+            denominator = (
+                tf + K1 * (1 - B + B * length / average_length)
+            )
+
+            score += idf * (tf * (K1 + 1)) / denominator
+
         scores.append(score)
+
     return scores
 
 
-def reciprocal_rank_fusion(rankings: list[list[int]], k: int = RRF_K) -> dict[int, float]:
-    """Join ranked lists using positions only, so score scales do not matter."""
-    fused: dict[int, float] = {}
+def reciprocal_rank_fusion(
+    rankings: list[list[int]],
+    k: int = RRF_K,
+) -> dict[int, float]:
+    """Combine ranked lists using reciprocal rank fusion."""
+    fused = {}
+
     for ranking in rankings:
         for position, item in enumerate(ranking, start=1):
             fused[item] = fused.get(item, 0.0) + 1 / (k + position)
+
     return fused
 
 
@@ -49,27 +78,63 @@ def search(
     min_similarity: float,
     limit: int = 3,
 ) -> list[Hit]:
-    """Return the best relevant chunks, or an empty list ('we do not know')."""
+    """Retrieve relevant chunks using hybrid search and a relevance gate."""
+
     query = tokens(question)
-    if not query or not chunks:
+
+    if not query or not chunks or limit <= 0:
         return []
-    documents = [tokens(f"{c.doc_title} {c.section} {c.text}") for c in chunks]
-    keyword = bm25_scores(query, documents)
-    similar = [cosine(query_vector, c.embedding) for c in chunks]
-    order = range(len(chunks))
-    fused = reciprocal_rank_fusion(
-        [
-            sorted((i for i in order if keyword[i] > 0), key=lambda i: -keyword[i]),
-            sorted(order, key=lambda i: -similar[i])[:20],
-        ]
+
+    documents = [
+        tokens(f"{chunk.doc_title} {chunk.section} {chunk.text}")
+        for chunk in chunks
+    ]
+
+    keyword_scores = bm25_scores(query, documents)
+
+    similarities = [
+        cosine(query_vector, chunk.embedding)
+        for chunk in chunks
+    ]
+
+    indexes = range(len(chunks))
+
+    keyword_ranking = sorted(
+        (i for i in indexes if keyword_scores[i] > 0),
+        key=lambda i: (-keyword_scores[i], i),
     )
+
+    vector_ranking = sorted(
+        indexes,
+        key=lambda i: (-similarities[i], i),
+    )[:20]
+
+    fused = reciprocal_rank_fusion([
+        keyword_ranking,
+        vector_ranking,
+    ])
+
+    # Temporary break-it experiment
     needed = min(2, len(set(query)))
+
+    query_words = set(query)
     hits = []
+
     for index in sorted(fused, key=lambda i: (-fused[i], i)):
-        overlap = len(set(query) & set(documents[index]))
-        # Relevance gate: enough shared words, or clearly similar meaning.
-        if overlap >= needed or similar[index] >= min_similarity:
-            hits.append(Hit(chunks[index], fused[index], overlap, similar[index]))
-        if len(hits) == limit:
+        overlap = len(query_words & set(documents[index]))
+        similarity = similarities[index]
+
+        if overlap >= needed or similarity >= min_similarity:
+            hits.append(
+                Hit(
+                    chunk=chunks[index],
+                    score=fused[index],
+                    overlap=overlap,
+                    similarity=similarity,
+                )
+            )
+
+        if len(hits) >= limit:
             break
+
     return hits
