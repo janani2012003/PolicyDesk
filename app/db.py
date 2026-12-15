@@ -1,4 +1,6 @@
 
+"""SQLite database connection and migration management."""
+
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
@@ -57,6 +59,29 @@ class Database:
                 )
                 """
             )
+
+            # Support the previous migration tracking table.
+            old_table = conn.execute(
+                """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'schema_version'
+                """
+            ).fetchone()
+
+            if old_table:
+                old_versions = conn.execute(
+                    "SELECT name FROM schema_version"
+                ).fetchall()
+
+                for row in old_versions:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO schema_migrations
+                        (name, applied_at)
+                        VALUES (?, strftime('%s', 'now'))
+                        """,
+                        (row["name"],),
+                    )
 
             migration_files = sorted(
                 MIGRATIONS.glob("*.sql")
