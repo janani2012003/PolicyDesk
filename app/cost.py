@@ -1,27 +1,32 @@
-"""Token costs and a monthly budget per organisation."""
+﻿"""Token usage and model cost accounting."""
 
-import datetime as dt
-import sqlite3
-
-from app.config import Settings
+import calendar
+from datetime import datetime, timezone
 
 
-def cost_usd(input_tokens: int, output_tokens: int, settings: Settings) -> float:
-    return (
-        input_tokens * settings.price_input_per_million
-        + output_tokens * settings.price_output_per_million
-    ) / 1_000_000
+def cost_usd(input_tokens: int, output_tokens: int, settings) -> float:
+    """Calculate model cost in USD."""
+    input_cost = input_tokens * settings.price_input_per_million / 1_000_000
+    output_cost = output_tokens * settings.price_output_per_million / 1_000_000
+    return input_cost + output_cost
 
 
 def month_start(now: float) -> float:
-    moment = dt.datetime.fromtimestamp(now, dt.UTC)
-    return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    """Return the Unix timestamp for the start of the current UTC month."""
+    current = datetime.fromtimestamp(now, tz=timezone.utc)
+    beginning = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return beginning.timestamp()
 
 
-def tokens_this_month(conn: sqlite3.Connection, tenant_id: str, now: float) -> int:
+def tokens_this_month(conn, tenant_id: str, now: float) -> int:
+    """Count input and output tokens used by a tenant this month."""
+    start = month_start(now)
     row = conn.execute(
-        "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total "
-        "FROM interactions WHERE tenant_id = ? AND created_at >= ?",
-        (tenant_id, month_start(now)),
+        """
+        SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total
+        FROM interactions
+        WHERE tenant_id = ? AND created_at >= ?
+        """,
+        (tenant_id, start),
     ).fetchone()
     return int(row["total"])
