@@ -1,119 +1,263 @@
-"""Ticket triage: predict which team should handle a ticket.
-
-A small classic ML model: cheaper, faster and easier to test than an LLM.
-"""
+﻿"""Train, evaluate and safely load the ticket triage model."""
 
 import csv
 import hashlib
 import json
-from functools import lru_cache
 from pathlib import Path
 
 import joblib
 import sklearn
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+)
 from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline, make_pipeline
-
-from app.evaluation import precision_recall_f1
+from sklearn.pipeline import Pipeline
 
 MIN_MACRO_F1 = 0.75
-REVIEW_BELOW = 0.40
+REVIEW_BELOW = 0.4
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(8192), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def load_rows(path: Path) -> tuple[list[str], list[str]]:
-    with path.open(encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    return [r["text"] for r in rows], [r["category"] for r in rows]
+    """Read ticket text and category labels from a CSV file."""
+    texts = []
+    labels = []
+
+    with path.open("r", encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+
+        if not {"text", "category"}.issubset(reader.fieldnames or []):
+            raise ValueError("CSV must contain text and category columns")
+
+        for row in reader:
+            text = (row.get("text") or "").strip()
+            label = (row.get("category") or "").strip()
+
+            if text and label:
+                texts.append(text)
+                labels.append(label)
+
+    if not texts:
+        raise ValueError(f"No valid ticket rows found in {path}")
+
+    return texts, labels
 
 
 def build_pipeline() -> Pipeline:
-    # Letter groups (3 to 5) cope with new wording better than whole words here.
-    return make_pipeline(
-        TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), sublinear_tf=True),
-        LogisticRegression(C=5, max_iter=2000),
+    """Build the character-based ticket classification pipeline."""
+    return Pipeline(
+        [
+            (
+                "tfidf",
+                TfidfVectorizer(
+                    analyzer="char_wb",
+                    ngram_range=(3, 5),
+                    sublinear_tf=True,
+                ),
+            ),
+            ("classifier", LogisticRegression(C=5, max_iter=2000)),
+        ]
     )
 
 
-def _score(truth: list[str], guesses: list[str]) -> dict:
-    classes = sorted(set(truth))
+def _metrics(truth: list[str], predictions: list[str], classes: list[str]) -> dict:
+    """Calculate classification metrics."""
     per_class = {}
+
     for label in classes:
-        precision, recall, f1 = precision_recall_f1(truth, guesses, label)
         per_class[label] = {
-            "precision": round(precision, 3),
-            "recall": round(recall, 3),
-            "f1": round(f1, 3),
+            "precision": round(
+                precision_score(
+                    truth, predictions, labels=[label],
+                    average="macro", zero_division=0
+                ),
+                3,
+            ),
+            "recall": round(
+                recall_score(
+                    truth, predictions, labels=[label],
+                    average="macro", zero_division=0
+                ),
+                3,
+            ),
         }
-    pairs = list(zip(truth, guesses, strict=True))
+
     return {
-        "rows": len(truth),
-        "accuracy": round(sum(t == g for t, g in pairs) / len(truth), 3),
-        "macro_f1": round(sum(c["f1"] for c in per_class.values()) / len(classes), 3),
+        "accuracy": round(accuracy_score(truth, predictions), 3),
+        "macro_f1": round(
+            f1_score(
+                truth, predictions, labels=classes,
+                average="macro", zero_division=0
+            ),
+            3,
+        ),
         "per_class": per_class,
+        "confusion": confusion_matrix(
+            truth, predictions, labels=classes
+        ).tolist(),
         "classes": classes,
-        "confusion": [
-            [sum(t == a and g == b for t, g in pairs) for b in classes] for a in classes
-        ],
+        "rows": len(truth),
     }
 
 
-def train(data: Path, holdout: Path, out: Path, seed: int = 42) -> dict:
-    """Train on generated rows. Judge on hand-written rows the model never saw."""
+def train(
+    data: Path,
+    holdout: Path,
+    out: Path,
+    seed: int = 42,
+) -> dict:
+    """Train the classifier and promote it only when quality gates pass."""
     texts, labels = load_rows(data)
-    # A random split of similar sentences looks great and proves little.
-    train_x, test_x, train_y, test_y = train_test_split(
-        texts, labels, test_size=0.25, random_state=seed, stratify=labels
-    )
-    split_model = build_pipeline().fit(train_x, train_y)
-    random_split = _score(test_y, [str(g) for g in split_model.predict(test_x)])
+    holdout_texts, holdout_labels = load_rows(holdout)
 
-    model = build_pipeline().fit(texts, labels)
-    new_x, new_y = load_rows(holdout)
-    honest = _score(new_y, [str(g) for g in model.predict(new_x)])
-    baseline = max(new_y.count(c) for c in set(new_y)) / len(new_y)
+    if len(set(labels)) < 2:
+        raise ValueError("Training data must contain at least two categories")
+
+    classes = sorted(set(labels))
+
+    # Evaluate a random split of the training data.
+    x_train, x_valid, y_train, y_valid = train_test_split(
+        texts,
+        labels,
+        test_size=0.2,
+        random_state=seed,
+        stratify=labels,
+    )
+
+    split_model = build_pipeline()
+    split_model.fit(x_train, y_train)
+    split_predictions = split_model.predict(x_valid)
+
+    random_split = _metrics(
+        y_valid, list(split_predictions), classes
+    )
+
+    # Train the final model using all training rows.
+    model = build_pipeline()
+    model.fit(texts, labels)
+
+    holdout_predictions = list(model.predict(holdout_texts))
+    holdout_report = _metrics(
+        holdout_labels, holdout_predictions, classes
+    )
+
+    # Baseline: always predict the most common training category.
+    majority_label = max(set(labels), key=labels.count)
+    baseline_accuracy = round(
+        sum(label == majority_label for label in holdout_labels)
+        / len(holdout_labels),
+        3,
+    )
+
+    promoted = (
+        holdout_report["macro_f1"] >= MIN_MACRO_F1
+        and holdout_report["accuracy"] > baseline_accuracy
+    )
+
+    data_hashes = {
+        "training": _sha256(data),
+        "holdout": _sha256(holdout),
+    }
+    combined_hash = hashlib.sha256(
+        json.dumps(data_hashes, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
     report = {
         "training_rows": len(texts),
-        "seed": seed,
-        "data_sha256": hashlib.sha256(data.read_bytes()).hexdigest(),
-        "holdout_sha256": hashlib.sha256(holdout.read_bytes()).hexdigest(),
-        "sklearn": sklearn.__version__,
         "random_split": random_split,
-        "holdout": honest,
-        "baseline_accuracy": round(baseline, 3),
-        "promoted": honest["macro_f1"] >= MIN_MACRO_F1 and honest["accuracy"] > baseline,
+        "holdout": holdout_report,
+        "baseline_accuracy": baseline_accuracy,
+        "promoted": promoted,
+        "data_sha256": combined_hash,
     }
-    if report["promoted"]:
-        out.mkdir(parents=True, exist_ok=True)
-        joblib.dump(model, out / "triage.joblib")
-        report["model_sha256"] = hashlib.sha256(
-            (out / "triage.joblib").read_bytes()
-        ).hexdigest()
-        (out / "model_card.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    out.mkdir(parents=True, exist_ok=True)
+    model_path = out / "triage.joblib"
+    card_path = out / "model_card.json"
+
+    # Remove old artifacts so a rejected model cannot leave a stale model.
+    model_path.unlink(missing_ok=True)
+    card_path.unlink(missing_ok=True)
+
+    if promoted:
+        joblib.dump(model, model_path)
+
+        card = {
+            "model_sha256": _sha256(model_path),
+            "data_sha256": combined_hash,
+            "data_hashes": data_hashes,
+            "seed": seed,
+            "training_rows": len(texts),
+            "holdout": holdout_report,
+            "baseline_accuracy": baseline_accuracy,
+            "scikit_learn_version": sklearn.__version__,
+        }
+
+        card_path.write_text(
+            json.dumps(card, indent=2),
+            encoding="utf-8",
+        )
+
     return report
 
 
 class Triage:
+    """Load a verified model and route uncertain tickets to human review."""
+
     def __init__(self, folder: Path):
-        card = json.loads((folder / "model_card.json").read_text(encoding="utf-8"))
-        file = folder / "triage.joblib"
-        # joblib files can run code when loaded: load only your own, unchanged model.
-        if hashlib.sha256(file.read_bytes()).hexdigest() != card["model_sha256"]:
-            raise RuntimeError("The model file does not match its model card.")
-        self.model = joblib.load(file)
+        folder = Path(folder)
+        model_path = folder / "triage.joblib"
+        card_path = folder / "model_card.json"
+
+        if not model_path.is_file() or not card_path.is_file():
+            raise RuntimeError("Model files are missing")
+
+        try:
+            card = json.loads(card_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError("Invalid model card") from exc
+
+        expected_hash = card.get("model_sha256")
+        actual_hash = _sha256(model_path)
+
+        if not expected_hash or actual_hash != expected_hash:
+            raise RuntimeError("Model hash verification failed")
+
+        # Only load a model after verifying its hash.
+        self.model = joblib.load(model_path)
 
     def predict(self, text: str) -> tuple[str, float]:
-        scores = self.model.predict_proba([text])[0]
-        best = int(scores.argmax())
-        confidence = float(scores[best])
+        """Return a category and confidence, or request human review."""
+        if not isinstance(text, str) or not text.strip():
+            return "needs_review", 0.0
+
+        probabilities = self.model.predict_proba([text])[0]
+        best_index = probabilities.argmax()
+        confidence = float(probabilities[best_index])
+        category = str(self.model.classes_[best_index])
+
         if confidence < REVIEW_BELOW:
-            return "needs_review", confidence  # a person decides
-        return str(self.model.classes_[best]), confidence
+            return "needs_review", confidence
+
+        return category, confidence
 
 
-@lru_cache(maxsize=4)
 def load_triage(folder: str = "var/model") -> Triage | None:
-    """None if no model has been trained: tickets then go to a person."""
-    path = Path(folder)
-    return Triage(path) if (path / "model_card.json").exists() else None
+    """Load a promoted model when available."""
+    try:
+        return Triage(Path(folder))
+    except (FileNotFoundError, RuntimeError):
+        return None
