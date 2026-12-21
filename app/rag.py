@@ -273,7 +273,7 @@ class RagService:
         self._record(
             user,
             masked,
-            result,
+            "answered" if result == "ok" else result,
             reply,
             started,
             interaction_id,
